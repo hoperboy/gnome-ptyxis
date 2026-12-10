@@ -70,18 +70,20 @@ flatpak override --user --reset app.devsuite.Ptyxis.VTabs
 rm -rf ~/.var/app/app.devsuite.Ptyxis.VTabs
 ```
 
-重新构建需要 `flatpak-builder` 和 `org.gnome.Sdk//51`。`build.sh` 用上游的 50.1 发布包加 `vertical-tabs.patch` 构建，并重新生成安装包；再用 `install.sh` 从安装包安装：
+重新构建需要 `flatpak-builder`，以及 `org.gnome.Platform//51` 和 `org.gnome.Sdk//51`。`build.sh` 用上游的 50.1 发布包加 `vertical-tabs.patch` 构建，并重新生成安装包；再用 `install.sh` 从安装包安装：
 
 ```sh
 build/ptyxis-vtabs/build.sh
 build/ptyxis-vtabs/install.sh
 ```
 
+补丁在仓库里有两份。改了源码之后，`build.sh --refresh` 只重新生成 `vertical-tabs.patch`，`patches/` 里的那份要另外用 `git format-patch 50.1` 重新生成。
+
 ### 已知问题
 
 没有 GPU 渲染节点的机器（`/dev/dri` 下没有 `renderD*`）上，GTK 会用 Mesa 的软件 Vulkan（lavapipe）渲染。构建机就是这样，补丁版在它的桌面上崩溃过两次，崩溃点都在这个驱动里（内核日志：`segfault … in libvulkan_lvp.so`）。
 
-`install.sh` 在这样的机器上会给这个应用加上 `GSK_RENDERER=cairo`，改用 cairo 渲染。这是规避，不是修复：触发条件没有查清，在测试环境（Xvfb）里走同一条渲染路径也没能复现。撤销：
+`install.sh` 在这样的机器上会给这个应用加上 `GSK_RENDERER=cairo`，改用 cairo 渲染。这是规避，不是修复：触发条件没有查清，在测试环境（Xvfb）里走同一条渲染路径也没能复现；改用 cairo 之后在真实桌面上是否稳定，也还没有验证。撤销：
 
 ```sh
 flatpak override --user --unset-env=GSK_RENDERER app.devsuite.Ptyxis.VTabs
