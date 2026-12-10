@@ -2,7 +2,7 @@
 
 Ptyxis 的垂直标签栏补丁：标签可以排在窗口左侧或右侧，每个标签一行，标题横排。
 
-本仓库保存补丁和用它做的 Flatpak 构建，不包含上游源码。
+本仓库保存补丁、用它做的 Flatpak 构建和测试脚本，不包含上游源码。
 
 - 上游：<https://gitlab.gnome.org/chergert/ptyxis>
 - 基线：tag `50.1`（`0f045a6`）
@@ -87,6 +87,27 @@ build/ptyxis-vtabs/install.sh
 flatpak override --user --unset-env=GSK_RENDERER app.devsuite.Ptyxis.VTabs
 ```
 
+## 测试
+
+`tests/` 里的脚本在私有的 Xvfb 显示上操作安装好的 Flatpak 应用，不碰当前桌面；改动的设置在结束时恢复。
+
+| 脚本 | 说明 |
+|------|------|
+| `e2e_vtabs.py` | 验收测试，14 项检查：用 OCR 在截图里找标签标题，用真实的鼠标、键盘事件操作，再用窗口标题和 AT-SPI 核对 |
+| `smoke_ui.sh`、`prefs_check.py` | 验收测试没有操作到的部分：首选项里的那一行、标签总览、干净退出 |
+| `noise_probe.py` | 分阶段操作标签栏和侧栏，列出应用日志里的 GTK 警告；在未打补丁的构建上跑，可以知道哪些警告与补丁无关 |
+| `xsession.sh` | 测试用的 X 会话；`VTABS_RENDERER` 指定渲染器（默认 `cairo`） |
+| `isolated.sh` | 把命令放进独立的会话里跑（私有的 D-Bus 会话总线、HOME 和显示），应用正在使用时也能测 |
+| `atspi_dump.py` | 调试用，打印应用的无障碍树 |
+
+```sh
+tests/isolated.sh tests/e2e_vtabs.py
+```
+
+不经过 `isolated.sh` 直接运行时，如果应用正开着，测试会拒绝执行，不会去动正在用的终端。
+
+依赖：`Xvfb`、`xdotool`、`xauth`、`xdpyinfo`、ImageMagick（`import`、`convert`）、`tesseract`、`dbus-run-session`，以及带 AT-SPI 绑定的 PyGObject；装了 `xfwm4` 时用它做窗口管理器。
+
 ## 许可
 
-补丁是 Ptyxis 的衍生作品，和上游一样采用 GPL-3.0-or-later。安装包是打过补丁的 Ptyxis 及其依赖的二进制，各自沿用上游的许可；对应的源码是 manifest 里列出的上游源码加本仓库的补丁。
+补丁是 Ptyxis 的衍生作品，和上游一样采用 GPL-3.0-or-later。安装包是打过补丁的 Ptyxis 及其依赖的二进制，各自沿用上游的许可；对应的源码是 manifest 里列出的上游源码加本仓库的补丁。仓库里的其他文件（脚本、测试）按 `LICENSE`（Apache-2.0）。
