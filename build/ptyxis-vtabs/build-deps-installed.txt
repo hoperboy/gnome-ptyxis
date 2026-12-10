@@ -1,0 +1,55 @@
+Ptyxis VTabs —— 构建/安装过程中对本机做的改动（2026-12-10）
+====================================================================
+
+1. apt 安装的包（仅构建需要，运行不需要）
+--------------------------------------------------------------------
+flatpak-builder            # apt-get install -y --no-install-recommends flatpak-builder
+ostree
+appstream-compose
+libappstream-compose0
+gir1.2-flatpak-1.0
+elfutils                   # 提供 eu-strip（flatpak-builder 分离调试信息用）
+libasm1t64
+
+卸载：
+  sudo apt-get remove flatpak-builder ostree appstream-compose \
+       libappstream-compose0 gir1.2-flatpak-1.0 elfutils libasm1t64
+
+2. Flatpak（全部是 user 级，system 级未改动）
+--------------------------------------------------------------------
+新增远程：  flathub（user 级，构建时拉 SDK 用）
+新增运行时：org.gnome.Sdk//51（仅构建需要）及其依赖
+            org.freedesktop.Platform.GL.default / codecs-extra / Gtk3theme.Yaru
+新增应用：  app.devsuite.Ptyxis.VTabs 50.1（由 ptyxis-vtabs-50.1.flatpak 安装）
+
+system 级的 app.devsuite.Ptyxis 50.1（Flathub 原版）没有任何改动，
+它的设置目录 ~/.var/app/app.devsuite.Ptyxis 只被读取过一次（复制设置）。
+
+新增覆盖项：~/.local/share/flatpak/overrides/app.devsuite.Ptyxis.VTabs
+            内容只有 [Environment] GSK_RENDERER=cairo（只作用于 VTabs）。
+            原因：本机没有 GPU 渲染节点（/dev/dri 下只有 card0），GTK 会退到
+            Mesa 的软件 Vulkan（lavapipe），VTabs 在真实桌面上因此崩溃过两次
+            （2026-12-10 12:14、12:19，内核日志：segfault in libvulkan_lvp.so）。
+            改用 cairo 渲染后该库不再加载。install.sh 在没有渲染节点的机器上
+            会自动加这一项。
+            撤销：flatpak override --user --unset-env=GSK_RENDERER app.devsuite.Ptyxis.VTabs
+
+卸载 VTabs（原版不受影响）：
+  flatpak uninstall --user app.devsuite.Ptyxis.VTabs
+  flatpak override --user --reset app.devsuite.Ptyxis.VTabs
+  rm -rf ~/.var/app/app.devsuite.Ptyxis.VTabs
+不再需要构建时可一并清掉：
+  flatpak uninstall --user org.gnome.Sdk//51
+  flatpak uninstall --user --unused
+  flatpak remote-delete --user flathub
+
+3. 目录
+--------------------------------------------------------------------
+~/Desktop/ptyxis-vtabs/                交付目录（补丁、manifest、安装包、脚本、测试）
+~/github/github/gnome-ptyxis/          git 仓库：patches/ 补丁，build/ptyxis-vtabs/ 交付目录的副本，tests/ 测试
+~/Desktop/ptyxis-src/                  Ptyxis 源码，分支 vtabs = tag 50.1 + 1 个本地提交（未推送）
+~/.var/app/app.devsuite.Ptyxis.VTabs/  VTabs 自己的设置与数据
+/tmp/ptyxis-vtabs-build/               构建缓存（约 1.3G，可删，重启后自动消失）
+/tmp/ptyxis-vtabs-test/                测试日志与截图（可删）
+/tmp/ptyxis-vtabs-iso/                 隔离测试用的私有 home / 运行目录 / 日志（可删）
+/tmp/ptyxis-src /tmp/ptyxis-50.1 /tmp/ptyxis-tarball /tmp/gtk-src   调研用临时文件（可删）
