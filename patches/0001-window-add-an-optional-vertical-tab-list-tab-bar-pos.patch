@@ -1,0 +1,1543 @@
+From b9323719a783ff81cb38e2537d304f4df29cd657 Mon Sep 17 00:00:00 2001
+From: hoperboy <afx767025100@gmail.com>
+Date: Thu, 10 Dec 2026 11:54:19 +0800
+Subject: [PATCH] window: add an optional vertical tab list (tab-bar-position)
+
+Add the "tab-bar-position" setting (top, left or right; default top).
+With left or right the tabs are listed in a sidebar next to the terminal,
+one row per tab with the title written horizontally, instead of in the
+horizontal AdwTabBar.
+
+ - PtyxisTabSidebar: new widget listing the pages of an AdwTabView.
+   Click selects, middle click follows "tab-middle-click", right click
+   or long press opens the tab menu, each row has a close button
+   (a pin for pinned tabs). It never takes the keyboard focus.
+ - PtyxisWindow: show either the tab bar or the sidebar, follow the
+   setting live, fall back to the auto-hiding tab bar while fullscreen
+   and keep everything hidden with a single tab or in single terminal
+   mode, like the tab bar before.
+ - Preferences: "Tab Bar Position" row in the Interface group.
+ - The sidebar is dressed with the title bar colours of the palette.
+
+Co-authored-by: Cursor <cursoragent@cursor.com>
+---
+ po/POTFILES.in                      |   1 +
+ src/meson.build                     |   1 +
+ src/org.gnome.Ptyxis.gschema.xml.in |  12 +
+ src/ptyxis-preferences-window.c     |  14 +
+ src/ptyxis-preferences-window.ui    |  32 ++
+ src/ptyxis-settings.c               |  38 ++
+ src/ptyxis-settings.h               |  19 +
+ src/ptyxis-tab-sidebar.c            | 843 ++++++++++++++++++++++++++++
+ src/ptyxis-tab-sidebar.h            |  37 ++
+ src/ptyxis-window-dressing.c        |   7 +
+ src/ptyxis-window.c                 | 130 ++++-
+ src/ptyxis-window.ui                |  51 +-
+ src/style.css                       |  35 ++
+ 13 files changed, 1186 insertions(+), 34 deletions(-)
+ create mode 100644 src/ptyxis-tab-sidebar.c
+ create mode 100644 src/ptyxis-tab-sidebar.h
+
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index bc8511c..02ebf5e 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -30,6 +30,7 @@ src/ptyxis-shortcut-row.c
+ src/ptyxis-shortcut-row.ui
+ src/ptyxis-tab.c
+ src/ptyxis-tab-notify.h
++src/ptyxis-tab-sidebar.c
+ src/ptyxis-terminal.c
+ src/ptyxis-terminal.ui
+ src/ptyxis-theme-selector.ui
+diff --git a/src/meson.build b/src/meson.build
+index 575f08c..7348464 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -31,6 +31,7 @@ ptyxis_sources = [
+   'ptyxis-shrinker.c',
+   'ptyxis-tab.c',
+   'ptyxis-tab-monitor.c',
++  'ptyxis-tab-sidebar.c',
+   'ptyxis-terminal.c',
+   'ptyxis-theme-selector.c',
+   'ptyxis-title-dialog.c',
+diff --git a/src/org.gnome.Ptyxis.gschema.xml.in b/src/org.gnome.Ptyxis.gschema.xml.in
+index ae43481..50641d6 100644
+--- a/src/org.gnome.Ptyxis.gschema.xml.in
++++ b/src/org.gnome.Ptyxis.gschema.xml.in
+@@ -87,6 +87,12 @@
+     <value nick="nothing" value="2"/>
+   </enum>
+ 
++  <enum id="@APP_SCHEMA_ID@.TabBarPosition">
++    <value nick="top" value="0"/>
++    <value nick="left" value="1"/>
++    <value nick="right" value="2"/>
++  </enum>
++
+   <enum id="@APP_SCHEMA_ID@.TextBlinkMode">
+     <value nick="never" value="0"/>
+     <value nick="focused" value="1"/>
+@@ -172,6 +178,12 @@
+       <default>'close'</default>
+     </key>
+ 
++    <key name="tab-bar-position" enum="@APP_SCHEMA_ID@.TabBarPosition">
++      <default>'top'</default>
++      <summary>Tab Bar Position</summary>
++      <description>Where the tabs of a window are shown: in a horizontal bar at the top, or in a vertical list at the left or right side of the window</description>
++    </key>
++
+     <key name="text-blink-mode" enum="@APP_SCHEMA_ID@.TextBlinkMode">
+       <default>'always'</default>
+       <summary>Text Blink Mode</summary>
+diff --git a/src/ptyxis-preferences-window.c b/src/ptyxis-preferences-window.c
+index fb3eea9..6df80f2 100644
+--- a/src/ptyxis-preferences-window.c
++++ b/src/ptyxis-preferences-window.c
+@@ -130,6 +130,8 @@ struct _PtyxisPreferencesWindow
+   PtyxisShortcutRow    *shortcut_zoom_one;
+   PtyxisShortcutRow    *shortcut_zoom_out;
+   AdwButtonContent     *show_more_palettes;
++  AdwComboRow          *tab_bar_position;
++  GListModel           *tab_bar_positions;
+   AdwComboRow          *tab_position;
+   GListModel           *tab_positions;
+   AdwComboRow          *text_blink_mode;
+@@ -837,6 +839,16 @@ ptyxis_preferences_window_constructed (GObject *object)
+                                 g_object_ref (self->tab_positions),
+                                 g_object_unref);
+ 
++  g_settings_bind_with_mapping (gsettings,
++                                PTYXIS_SETTING_KEY_TAB_BAR_POSITION,
++                                self->tab_bar_position,
++                                "selected",
++                                G_SETTINGS_BIND_DEFAULT,
++                                string_to_index,
++                                index_to_string,
++                                g_object_ref (self->tab_bar_positions),
++                                g_object_unref);
++
+   g_settings_bind_with_mapping (gsettings,
+                                 PTYXIS_SETTING_KEY_CURSOR_SHAPE,
+                                 self->cursor_shape,
+@@ -1213,6 +1225,8 @@ ptyxis_preferences_window_class_init (PtyxisPreferencesWindowClass *klass)
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, shortcut_zoom_one);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, shortcut_zoom_out);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, show_more_palettes);
++  gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, tab_bar_position);
++  gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, tab_bar_positions);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, tab_position);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, tab_positions);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisPreferencesWindow, text_blink_mode);
+diff --git a/src/ptyxis-preferences-window.ui b/src/ptyxis-preferences-window.ui
+index ee3b477..0a211b2 100644
+--- a/src/ptyxis-preferences-window.ui
++++ b/src/ptyxis-preferences-window.ui
+@@ -342,6 +342,38 @@
+                 </property>
+               </object>
+             </child>
++            <child>
++              <object class="AdwComboRow" id="tab_bar_position">
++                <property name="title" translatable="yes">Tab Bar Position</property>
++                <property name="subtitle" translatable="yes">Show tabs in a bar at the top or in a list at the side of the window</property>
++                <property name="expression">
++                  <lookup name="title" type="PtyxisPreferencesListItem"/>
++                </property>
++                <property name="model">
++                  <object class="GListStore" id="tab_bar_positions">
++                    <property name="item-type">PtyxisPreferencesListItem</property>
++                    <child>
++                      <object class="PtyxisPreferencesListItem">
++                        <property name="title" translatable="yes">Top</property>
++                        <property name="value">'top'</property>
++                      </object>
++                    </child>
++                    <child>
++                      <object class="PtyxisPreferencesListItem">
++                        <property name="title" translatable="yes">Left</property>
++                        <property name="value">'left'</property>
++                      </object>
++                    </child>
++                    <child>
++                      <object class="PtyxisPreferencesListItem">
++                        <property name="title" translatable="yes">Right</property>
++                        <property name="value">'right'</property>
++                      </object>
++                    </child>
++                  </object>
++                </property>
++              </object>
++            </child>
+           </object>
+         </child>
+         <child>
+diff --git a/src/ptyxis-settings.c b/src/ptyxis-settings.c
+index f858501..7f491f0 100644
+--- a/src/ptyxis-settings.c
++++ b/src/ptyxis-settings.c
+@@ -54,6 +54,7 @@ enum {
+   PROP_DEFAULT_COLUMNS,
+   PROP_DEFAULT_ROWS,
+   PROP_SCROLLBAR_POLICY,
++  PROP_TAB_BAR_POSITION,
+   PROP_TAB_MIDDLE_CLICK,
+   PROP_TEXT_BLINK_MODE,
+   PROP_TOAST_ON_COPY_CLIPBOARD,
+@@ -98,6 +99,8 @@ ptyxis_settings_changed_cb (PtyxisSettings *self,
+     g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_CURSOR_BLINK_MODE]);
+   else if (g_str_equal (key, PTYXIS_SETTING_KEY_SCROLLBAR_POLICY))
+     g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SCROLLBAR_POLICY]);
++  else if (g_str_equal (key, PTYXIS_SETTING_KEY_TAB_BAR_POSITION))
++    g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_TAB_BAR_POSITION]);
+   else if (g_str_equal (key, PTYXIS_SETTING_KEY_TAB_MIDDLE_CLICK))
+     g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_TAB_MIDDLE_CLICK]);
+   else if (g_str_equal (key, PTYXIS_SETTING_KEY_TEXT_BLINK_MODE))
+@@ -228,6 +231,10 @@ ptyxis_settings_get_property (GObject    *object,
+       g_value_set_enum (value, ptyxis_settings_get_scrollbar_policy (self));
+       break;
+ 
++    case PROP_TAB_BAR_POSITION:
++      g_value_set_enum (value, ptyxis_settings_get_tab_bar_position (self));
++      break;
++
+     case PROP_TAB_MIDDLE_CLICK:
+       g_value_set_enum (value, ptyxis_settings_get_tab_middle_click (self));
+       break;
+@@ -339,6 +346,10 @@ ptyxis_settings_set_property (GObject      *object,
+       ptyxis_settings_set_scrollbar_policy (self, g_value_get_enum (value));
+       break;
+ 
++    case PROP_TAB_BAR_POSITION:
++      ptyxis_settings_set_tab_bar_position (self, g_value_get_enum (value));
++      break;
++
+     case PROP_TAB_MIDDLE_CLICK:
+       ptyxis_settings_set_tab_middle_click (self, g_value_get_enum (value));
+       break;
+@@ -514,6 +525,14 @@ ptyxis_settings_class_init (PtyxisSettingsClass *klass)
+                         G_PARAM_EXPLICIT_NOTIFY |
+                         G_PARAM_STATIC_STRINGS));
+ 
++  properties[PROP_TAB_BAR_POSITION] =
++    g_param_spec_enum (PTYXIS_SETTING_KEY_TAB_BAR_POSITION, NULL, NULL,
++                       PTYXIS_TYPE_TAB_BAR_POSITION,
++                       PTYXIS_TAB_BAR_POSITION_TOP,
++                       (G_PARAM_READWRITE |
++                        G_PARAM_EXPLICIT_NOTIFY |
++                        G_PARAM_STATIC_STRINGS));
++
+   properties[PROP_TAB_MIDDLE_CLICK] =
+     g_param_spec_enum (PTYXIS_SETTING_KEY_TAB_MIDDLE_CLICK, NULL, NULL,
+                        PTYXIS_TYPE_TAB_MIDDLE_CLICK_BEHAVIOR,
+@@ -956,6 +975,25 @@ ptyxis_settings_set_tab_middle_click (PtyxisSettings               *self,
+                        tab_middle_click);
+ }
+ 
++PtyxisTabBarPosition
++ptyxis_settings_get_tab_bar_position (PtyxisSettings *self)
++{
++  g_return_val_if_fail (PTYXIS_IS_SETTINGS (self), PTYXIS_TAB_BAR_POSITION_TOP);
++
++  return g_settings_get_enum (self->settings, PTYXIS_SETTING_KEY_TAB_BAR_POSITION);
++}
++
++void
++ptyxis_settings_set_tab_bar_position (PtyxisSettings       *self,
++                                      PtyxisTabBarPosition  tab_bar_position)
++{
++  g_return_if_fail (PTYXIS_IS_SETTINGS (self));
++
++  g_settings_set_enum (self->settings,
++                       PTYXIS_SETTING_KEY_TAB_BAR_POSITION,
++                       tab_bar_position);
++}
++
+ VteTextBlinkMode
+ ptyxis_settings_get_text_blink_mode (PtyxisSettings *self)
+ {
+diff --git a/src/ptyxis-settings.h b/src/ptyxis-settings.h
+index 2b7a466..6719e79 100644
+--- a/src/ptyxis-settings.h
++++ b/src/ptyxis-settings.h
+@@ -50,6 +50,7 @@ G_BEGIN_DECLS
+ #define PTYXIS_SETTING_KEY_DISABLE_PADDING         "disable-padding"
+ #define PTYXIS_SETTING_KEY_WORD_CHAR_EXCEPTIONS    "word-char-exceptions"
+ #define PTYXIS_SETTING_KEY_TAB_MIDDLE_CLICK        "tab-middle-click"
++#define PTYXIS_SETTING_KEY_TAB_BAR_POSITION        "tab-bar-position"
+ #define PTYXIS_SETTING_KEY_IGNORE_OSC_TITLE        "ignore-osc-title"
+ #define PTYXIS_SETTING_KEY_INHIBIT_LOGOUT          "inhibit-logout"
+ 
+@@ -81,6 +82,21 @@ typedef enum _PtyxisTabMiddleClickBehavior
+   PTYXIS_TAB_MIDDLE_CLICK_NOTHING = 2,
+ } PtyxisTabMiddleClickBehavior;
+ 
++/**
++ * PtyxisTabBarPosition:
++ * %PTYXIS_TAB_BAR_POSITION_TOP: horizontal tab bar below the header bar
++ * %PTYXIS_TAB_BAR_POSITION_LEFT: vertical list of tabs at the left of the window
++ * %PTYXIS_TAB_BAR_POSITION_RIGHT: vertical list of tabs at the right of the window
++ *
++ * Enumeration describing where the tabs of a window are displayed.
++ */
++typedef enum _PtyxisTabBarPosition
++{
++  PTYXIS_TAB_BAR_POSITION_TOP   = 0,
++  PTYXIS_TAB_BAR_POSITION_LEFT  = 1,
++  PTYXIS_TAB_BAR_POSITION_RIGHT = 2,
++} PtyxisTabBarPosition;
++
+ #define PTYXIS_TYPE_SETTINGS (ptyxis_settings_get_type())
+ 
+ G_DECLARE_FINAL_TYPE (PtyxisSettings, ptyxis_settings, PTYXIS, SETTINGS, GObject)
+@@ -140,6 +156,9 @@ void                    ptyxis_settings_set_scrollbar_policy        (PtyxisSetti
+ PtyxisTabMiddleClickBehavior   ptyxis_settings_get_tab_middle_click        (PtyxisSettings               *self);
+ void                           ptyxis_settings_set_tab_middle_click        (PtyxisSettings               *self,
+                                                                             PtyxisTabMiddleClickBehavior  tab_middle_click);
++PtyxisTabBarPosition    ptyxis_settings_get_tab_bar_position        (PtyxisSettings             *self);
++void                    ptyxis_settings_set_tab_bar_position        (PtyxisSettings             *self,
++                                                                     PtyxisTabBarPosition        tab_bar_position);
+ VteTextBlinkMode        ptyxis_settings_get_text_blink_mode         (PtyxisSettings             *self);
+ void                    ptyxis_settings_set_text_blink_mode         (PtyxisSettings             *self,
+                                                                      VteTextBlinkMode            text_blink_mode);
+diff --git a/src/ptyxis-tab-sidebar.c b/src/ptyxis-tab-sidebar.c
+new file mode 100644
+index 0000000..4880925
+--- /dev/null
++++ b/src/ptyxis-tab-sidebar.c
+@@ -0,0 +1,843 @@
++/*
++ * ptyxis-tab-sidebar.c
++ *
++ * Copyright 2026 Ptyxis contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#include "config.h"
++
++#include <glib/gi18n.h>
++
++#include "ptyxis-application.h"
++#include "ptyxis-settings.h"
++#include "ptyxis-tab.h"
++#include "ptyxis-tab-sidebar.h"
++#include "ptyxis-terminal.h"
++
++/**
++ * PtyxisTabSidebar:
++ *
++ * A vertical list of the pages of an #AdwTabView, one row per tab with
++ * the title written horizontally. It is the counterpart of #AdwTabBar
++ * for windows that show their tabs at the left or right side.
++ *
++ * The widget never takes keyboard focus so that the terminal keeps it
++ * while tabs are switched with the pointer.
++ */
++
++#define ROW_PAGE_KEY  "PTYXIS_TAB_SIDEBAR_PAGE"
++#define SCROLL_MARGIN 6
++
++struct _PtyxisTabSidebar
++{
++  GtkWidget          parent_instance;
++
++  AdwTabView        *view;
++  GtkSelectionModel *pages;
++
++  GtkScrolledWindow *scroller;
++  GtkListBox        *list_box;
++  GtkPopover        *menu;
++
++  guint              reset_menu_source;
++
++  guint              scroll_to_selected : 1;
++};
++
++enum {
++  PROP_0,
++  PROP_VIEW,
++  N_PROPS
++};
++
++G_DEFINE_FINAL_TYPE (PtyxisTabSidebar, ptyxis_tab_sidebar, GTK_TYPE_WIDGET)
++
++static GParamSpec *properties[N_PROPS];
++
++static AdwTabPage *
++ptyxis_tab_sidebar_get_row_page (GtkWidget *row)
++{
++  return g_object_get_data (G_OBJECT (row), ROW_PAGE_KEY);
++}
++
++static PtyxisTabSidebar *
++ptyxis_tab_sidebar_from_row (GtkWidget *row)
++{
++  GtkWidget *ancestor = gtk_widget_get_ancestor (row, PTYXIS_TYPE_TAB_SIDEBAR);
++
++  return ancestor != NULL ? PTYXIS_TAB_SIDEBAR (ancestor) : NULL;
++}
++
++/* Rows can outlive their page for a moment (a click that is still being
++ * delivered while the tab closes), so never hand a page to the view
++ * without checking that the view still has it.
++ */
++static gboolean
++ptyxis_tab_sidebar_has_page (PtyxisTabSidebar *self,
++                             AdwTabPage       *page)
++{
++  guint n_items;
++
++  if (self->view == NULL || self->pages == NULL || page == NULL)
++    return FALSE;
++
++  n_items = g_list_model_get_n_items (G_LIST_MODEL (self->pages));
++
++  for (guint i = 0; i < n_items; i++)
++    {
++      g_autoptr(AdwTabPage) item = g_list_model_get_item (G_LIST_MODEL (self->pages), i);
++
++      if (item == page)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++static GtkListBoxRow *
++ptyxis_tab_sidebar_find_row (PtyxisTabSidebar *self,
++                             AdwTabPage       *page)
++{
++  if (page == NULL)
++    return NULL;
++
++  for (GtkWidget *child = gtk_widget_get_first_child (GTK_WIDGET (self->list_box));
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      if (GTK_IS_LIST_BOX_ROW (child) &&
++          ptyxis_tab_sidebar_get_row_page (child) == page)
++        return GTK_LIST_BOX_ROW (child);
++    }
++
++  return NULL;
++}
++
++/* Make the list show what the view considers the selected page. The
++ * view is the only source of truth, the list never decides on its own.
++ */
++static void
++ptyxis_tab_sidebar_sync_selection (PtyxisTabSidebar *self)
++{
++  GtkListBoxRow *row = NULL;
++
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++
++  if (self->list_box == NULL)
++    return;
++
++  if (self->view != NULL)
++    row = ptyxis_tab_sidebar_find_row (self, adw_tab_view_get_selected_page (self->view));
++
++  if (row != gtk_list_box_get_selected_row (self->list_box))
++    {
++      if (row != NULL)
++        gtk_list_box_select_row (self->list_box, row);
++      else
++        gtk_list_box_unselect_all (self->list_box);
++    }
++
++  /* Rows are only positioned once the list got allocated, so bring the
++   * selected one into view from size_allocate().
++   */
++  self->scroll_to_selected = TRUE;
++  gtk_widget_queue_allocate (GTK_WIDGET (self));
++}
++
++static void
++ptyxis_tab_sidebar_scroll_to_selected (PtyxisTabSidebar *self)
++{
++  GtkListBoxRow *row;
++  GtkAdjustment *vadj;
++  GtkWidget *viewport;
++  graphene_rect_t bounds;
++  double value;
++  double page_size;
++  double top;
++  double bottom;
++
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++
++  if (!(row = gtk_list_box_get_selected_row (self->list_box)) ||
++      !(viewport = gtk_widget_get_parent (GTK_WIDGET (self->list_box))) ||
++      !gtk_widget_compute_bounds (GTK_WIDGET (row), viewport, &bounds))
++    return;
++
++  vadj = gtk_scrolled_window_get_vadjustment (self->scroller);
++  value = gtk_adjustment_get_value (vadj);
++  page_size = gtk_adjustment_get_page_size (vadj);
++
++  /* Where the row is right now, relative to the visible area */
++  top = bounds.origin.y - SCROLL_MARGIN;
++  bottom = bounds.origin.y + bounds.size.height + SCROLL_MARGIN;
++
++  if (top < 0)
++    gtk_adjustment_set_value (vadj, value + top);
++  else if (bottom > page_size)
++    gtk_adjustment_set_value (vadj, value + MIN (bottom - page_size, top));
++}
++
++static void
++ptyxis_tab_sidebar_notify_selected_page_cb (PtyxisTabSidebar *self,
++                                            GParamSpec       *pspec,
++                                            AdwTabView       *view)
++{
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++  g_assert (ADW_IS_TAB_VIEW (view));
++
++  ptyxis_tab_sidebar_sync_selection (self);
++}
++
++static void
++ptyxis_tab_sidebar_items_changed_cb (PtyxisTabSidebar *self,
++                                     guint             position,
++                                     guint             removed,
++                                     guint             added,
++                                     GListModel       *model)
++{
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++  g_assert (G_IS_LIST_MODEL (model));
++
++  /* Runs after the list box replaced its rows. Moving a page recreates
++   * its row, which loses the selection.
++   */
++  ptyxis_tab_sidebar_sync_selection (self);
++}
++
++static void
++ptyxis_tab_sidebar_row_activated_cb (PtyxisTabSidebar *self,
++                                     GtkListBoxRow    *row,
++                                     GtkListBox       *list_box)
++{
++  AdwTabPage *page;
++
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++
++  page = ptyxis_tab_sidebar_get_row_page (GTK_WIDGET (row));
++
++  if (ptyxis_tab_sidebar_has_page (self, page))
++    adw_tab_view_set_selected_page (self->view, page);
++
++  /* The list box already marked @row as selected, make sure that this
++   * matches the view even if it did not follow.
++   */
++  ptyxis_tab_sidebar_sync_selection (self);
++}
++
++static void
++ptyxis_tab_sidebar_close_clicked_cb (GtkWidget *row,
++                                     GtkButton *button)
++{
++  PtyxisTabSidebar *self;
++  AdwTabPage *page;
++
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++
++  self = ptyxis_tab_sidebar_from_row (row);
++  page = ptyxis_tab_sidebar_get_row_page (row);
++
++  if (self != NULL && ptyxis_tab_sidebar_has_page (self, page))
++    adw_tab_view_close_page (self->view, page);
++}
++
++static gboolean
++ptyxis_tab_sidebar_reset_menu_cb (gpointer data)
++{
++  PtyxisTabSidebar *self = data;
++
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++
++  self->reset_menu_source = 0;
++
++  if (self->view != NULL)
++    g_signal_emit_by_name (self->view, "setup-menu", NULL);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++ptyxis_tab_sidebar_menu_closed_cb (PtyxisTabSidebar *self,
++                                   GtkPopover       *popover)
++{
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++
++  /* A menu item activates its action after the popover closed, so wait
++   * for that before telling the view that the menu is gone.
++   */
++  if (self->reset_menu_source == 0)
++    self->reset_menu_source = g_idle_add (ptyxis_tab_sidebar_reset_menu_cb, self);
++}
++
++static void
++ptyxis_tab_sidebar_show_menu (PtyxisTabSidebar *self,
++                              GtkWidget        *row,
++                              double            x,
++                              double            y)
++{
++  graphene_point_t point;
++  GMenuModel *model;
++  AdwTabPage *page;
++
++  g_assert (PTYXIS_IS_TAB_SIDEBAR (self));
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++
++  page = ptyxis_tab_sidebar_get_row_page (row);
++
++  if (!ptyxis_tab_sidebar_has_page (self, page) ||
++      !(model = adw_tab_view_get_menu_model (self->view)) ||
++      !gtk_widget_compute_point (row, GTK_WIDGET (self), &GRAPHENE_POINT_INIT (x, y), &point))
++    return;
++
++  g_clear_handle_id (&self->reset_menu_source, g_source_remove);
++
++  /* Same contract as the context menu of AdwTabBar: the application
++   * prepares the menu actions for @page before the menu is shown.
++   */
++  g_signal_emit_by_name (self->view, "setup-menu", page);
++
++  if (self->menu == NULL)
++    {
++      self->menu = GTK_POPOVER (gtk_popover_menu_new_from_model (model));
++      gtk_popover_set_has_arrow (self->menu, FALSE);
++      gtk_popover_set_position (self->menu, GTK_POS_BOTTOM);
++      gtk_widget_set_parent (GTK_WIDGET (self->menu), GTK_WIDGET (self));
++      g_signal_connect_object (self->menu,
++                               "closed",
++                               G_CALLBACK (ptyxis_tab_sidebar_menu_closed_cb),
++                               self,
++                               G_CONNECT_SWAPPED);
++    }
++  else
++    {
++      gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (self->menu), model);
++    }
++
++  if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
++    gtk_widget_set_halign (GTK_WIDGET (self->menu), GTK_ALIGN_END);
++  else
++    gtk_widget_set_halign (GTK_WIDGET (self->menu), GTK_ALIGN_START);
++
++  gtk_popover_set_pointing_to (self->menu,
++                               &(GdkRectangle) { (int)point.x, (int)point.y, 1, 1 });
++  gtk_popover_popup (self->menu);
++}
++
++static void
++ptyxis_tab_sidebar_row_claim_pressed_cb (GtkWidget       *row,
++                                         int              n_press,
++                                         double           x,
++                                         double           y,
++                                         GtkGestureClick *gesture)
++{
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++  g_assert (GTK_IS_GESTURE_CLICK (gesture));
++
++  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++}
++
++static void
++ptyxis_tab_sidebar_row_middle_released_cb (GtkWidget       *row,
++                                           int              n_press,
++                                           double           x,
++                                           double           y,
++                                           GtkGestureClick *gesture)
++{
++  PtyxisTabSidebar *self;
++  PtyxisSettings *settings;
++  AdwTabPage *page;
++  GtkWidget *child;
++
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++  g_assert (GTK_IS_GESTURE_CLICK (gesture));
++
++  self = ptyxis_tab_sidebar_from_row (row);
++  page = ptyxis_tab_sidebar_get_row_page (row);
++
++  /* Like a button, only act if the pointer is still on the row */
++  if (self == NULL ||
++      !gtk_widget_contains (row, x, y) ||
++      !ptyxis_tab_sidebar_has_page (self, page))
++    return;
++
++  settings = ptyxis_application_get_settings (PTYXIS_APPLICATION_DEFAULT);
++
++  switch (ptyxis_settings_get_tab_middle_click (settings))
++    {
++    case PTYXIS_TAB_MIDDLE_CLICK_CLOSE:
++      adw_tab_view_close_page (self->view, page);
++      break;
++
++    case PTYXIS_TAB_MIDDLE_CLICK_PASTE:
++      adw_tab_view_set_selected_page (self->view, page);
++
++      child = adw_tab_page_get_child (page);
++
++      if (PTYXIS_IS_TAB (child))
++        {
++          PtyxisTerminal *terminal = ptyxis_tab_get_terminal (PTYXIS_TAB (child));
++
++          if (ptyxis_terminal_can_paste (terminal))
++            ptyxis_terminal_paste (terminal);
++        }
++      break;
++
++    case PTYXIS_TAB_MIDDLE_CLICK_NOTHING:
++    default:
++      adw_tab_view_set_selected_page (self->view, page);
++      break;
++    }
++}
++
++static void
++ptyxis_tab_sidebar_row_secondary_pressed_cb (GtkWidget       *row,
++                                             int              n_press,
++                                             double           x,
++                                             double           y,
++                                             GtkGestureClick *gesture)
++{
++  PtyxisTabSidebar *self;
++
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++  g_assert (GTK_IS_GESTURE_CLICK (gesture));
++
++  if (!(self = ptyxis_tab_sidebar_from_row (row)))
++    return;
++
++  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++
++  ptyxis_tab_sidebar_show_menu (self, row, x, y);
++}
++
++static void
++ptyxis_tab_sidebar_row_long_pressed_cb (GtkWidget           *row,
++                                        double               x,
++                                        double               y,
++                                        GtkGestureLongPress *gesture)
++{
++  PtyxisTabSidebar *self;
++
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++  g_assert (GTK_IS_GESTURE_LONG_PRESS (gesture));
++
++  if (!(self = ptyxis_tab_sidebar_from_row (row)))
++    return;
++
++  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++
++  ptyxis_tab_sidebar_show_menu (self, row, x, y);
++}
++
++static void
++ptyxis_tab_sidebar_page_notify_needs_attention_cb (GtkWidget  *row,
++                                                   GParamSpec *pspec,
++                                                   AdwTabPage *page)
++{
++  g_assert (GTK_IS_LIST_BOX_ROW (row));
++  g_assert (ADW_IS_TAB_PAGE (page));
++
++  if (adw_tab_page_get_needs_attention (page))
++    gtk_widget_add_css_class (row, "needs-attention");
++  else
++    gtk_widget_remove_css_class (row, "needs-attention");
++}
++
++static gboolean
++ptyxis_tab_sidebar_object_to_visible (GBinding     *binding,
++                                      const GValue *from_value,
++                                      GValue       *to_value,
++                                      gpointer      user_data)
++{
++  g_value_set_boolean (to_value, g_value_get_object (from_value) != NULL);
++
++  return TRUE;
++}
++
++static GtkWidget *
++ptyxis_tab_sidebar_create_row (gpointer item,
++                               gpointer user_data)
++{
++  AdwTabPage *page = item;
++  GtkGesture *gesture;
++  GtkWidget *row;
++  GtkWidget *box;
++  GtkWidget *icon;
++  GtkWidget *title;
++  GtkWidget *indicator;
++  GtkWidget *pin;
++  GtkWidget *close;
++
++  g_assert (ADW_IS_TAB_PAGE (page));
++
++  row = gtk_list_box_row_new ();
++  g_object_set_data_full (G_OBJECT (row),
++                          ROW_PAGE_KEY,
++                          g_object_ref (page),
++                          g_object_unref);
++  g_object_bind_property (page, "title", row, "tooltip-text", G_BINDING_SYNC_CREATE);
++
++  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++  gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), box);
++
++  icon = gtk_image_new ();
++  gtk_widget_add_css_class (icon, "tab-icon");
++  g_object_bind_property (page, "icon", icon, "gicon", G_BINDING_SYNC_CREATE);
++  g_object_bind_property_full (page, "icon", icon, "visible",
++                               G_BINDING_SYNC_CREATE,
++                               ptyxis_tab_sidebar_object_to_visible,
++                               NULL, NULL, NULL);
++  gtk_box_append (GTK_BOX (box), icon);
++
++  /* The title always reads left to right, cut with an ellipsis */
++  title = gtk_label_new (NULL);
++  gtk_widget_add_css_class (title, "tab-title");
++  gtk_widget_set_hexpand (title, TRUE);
++  gtk_label_set_xalign (GTK_LABEL (title), 0.0f);
++  gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_END);
++  gtk_label_set_single_line_mode (GTK_LABEL (title), TRUE);
++  g_object_bind_property (page, "title", title, "label", G_BINDING_SYNC_CREATE);
++  gtk_box_append (GTK_BOX (box), title);
++
++  indicator = gtk_image_new ();
++  gtk_widget_add_css_class (indicator, "tab-indicator");
++  g_object_bind_property (page, "indicator-icon", indicator, "gicon", G_BINDING_SYNC_CREATE);
++  g_object_bind_property_full (page, "indicator-icon", indicator, "visible",
++                               G_BINDING_SYNC_CREATE,
++                               ptyxis_tab_sidebar_object_to_visible,
++                               NULL, NULL, NULL);
++  gtk_box_append (GTK_BOX (box), indicator);
++
++  /* Pinned tabs show a pin where the others have their close button */
++  pin = gtk_image_new_from_icon_name ("view-pin-symbolic");
++  gtk_widget_add_css_class (pin, "tab-pin");
++  g_object_bind_property (page, "pinned", pin, "visible", G_BINDING_SYNC_CREATE);
++  gtk_box_append (GTK_BOX (box), pin);
++
++  close = gtk_button_new_from_icon_name ("window-close-symbolic");
++  gtk_widget_add_css_class (close, "flat");
++  gtk_widget_add_css_class (close, "circular");
++  gtk_widget_add_css_class (close, "close-button");
++  gtk_widget_set_valign (close, GTK_ALIGN_CENTER);
++  gtk_widget_set_tooltip_text (close, _("Close Tab"));
++  gtk_accessible_update_property (GTK_ACCESSIBLE (close),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Close Tab"),
++                                  -1);
++  g_object_bind_property (page, "pinned", close, "visible",
++                          G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
++  g_signal_connect_object (close,
++                           "clicked",
++                           G_CALLBACK (ptyxis_tab_sidebar_close_clicked_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  gtk_box_append (GTK_BOX (box), close);
++
++  gesture = gtk_gesture_click_new ();
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), GDK_BUTTON_MIDDLE);
++  g_signal_connect_object (gesture,
++                           "pressed",
++                           G_CALLBACK (ptyxis_tab_sidebar_row_claim_pressed_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  g_signal_connect_object (gesture,
++                           "released",
++                           G_CALLBACK (ptyxis_tab_sidebar_row_middle_released_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  gtk_widget_add_controller (row, GTK_EVENT_CONTROLLER (gesture));
++
++  gesture = gtk_gesture_click_new ();
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), GDK_BUTTON_SECONDARY);
++  g_signal_connect_object (gesture,
++                           "pressed",
++                           G_CALLBACK (ptyxis_tab_sidebar_row_secondary_pressed_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  gtk_widget_add_controller (row, GTK_EVENT_CONTROLLER (gesture));
++
++  gesture = gtk_gesture_long_press_new ();
++  gtk_gesture_single_set_touch_only (GTK_GESTURE_SINGLE (gesture), TRUE);
++  g_signal_connect_object (gesture,
++                           "pressed",
++                           G_CALLBACK (ptyxis_tab_sidebar_row_long_pressed_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  gtk_widget_add_controller (row, GTK_EVENT_CONTROLLER (gesture));
++
++  g_signal_connect_object (page,
++                           "notify::needs-attention",
++                           G_CALLBACK (ptyxis_tab_sidebar_page_notify_needs_attention_cb),
++                           row,
++                           G_CONNECT_SWAPPED);
++  ptyxis_tab_sidebar_page_notify_needs_attention_cb (row, NULL, page);
++
++  return row;
++}
++
++static void
++ptyxis_tab_sidebar_measure (GtkWidget      *widget,
++                            GtkOrientation  orientation,
++                            int             for_size,
++                            int            *minimum,
++                            int            *natural,
++                            int            *minimum_baseline,
++                            int            *natural_baseline)
++{
++  PtyxisTabSidebar *self = PTYXIS_TAB_SIDEBAR (widget);
++
++  if (self->scroller == NULL)
++    {
++      *minimum = *natural = 0;
++      return;
++    }
++
++  gtk_widget_measure (GTK_WIDGET (self->scroller),
++                      orientation, for_size,
++                      minimum, natural, NULL, NULL);
++
++  /* A long title is ellipsized instead of widening the window. The
++   * width of the sidebar comes from the style sheet (min-width).
++   */
++  if (orientation == GTK_ORIENTATION_HORIZONTAL)
++    *natural = *minimum;
++}
++
++static void
++ptyxis_tab_sidebar_size_allocate (GtkWidget *widget,
++                                  int        width,
++                                  int        height,
++                                  int        baseline)
++{
++  PtyxisTabSidebar *self = PTYXIS_TAB_SIDEBAR (widget);
++
++  if (self->scroller == NULL)
++    return;
++
++  gtk_widget_allocate (GTK_WIDGET (self->scroller), width, height, baseline, NULL);
++
++  if (self->menu != NULL)
++    gtk_popover_present (self->menu);
++
++  if (self->scroll_to_selected)
++    {
++      self->scroll_to_selected = FALSE;
++      ptyxis_tab_sidebar_scroll_to_selected (self);
++    }
++}
++
++static void
++ptyxis_tab_sidebar_dispose (GObject *object)
++{
++  PtyxisTabSidebar *self = PTYXIS_TAB_SIDEBAR (object);
++
++  ptyxis_tab_sidebar_set_view (self, NULL);
++
++  g_clear_handle_id (&self->reset_menu_source, g_source_remove);
++
++  if (self->menu != NULL)
++    {
++      gtk_widget_unparent (GTK_WIDGET (self->menu));
++      self->menu = NULL;
++    }
++
++  if (self->scroller != NULL)
++    {
++      gtk_widget_unparent (GTK_WIDGET (self->scroller));
++      self->scroller = NULL;
++      self->list_box = NULL;
++    }
++
++  G_OBJECT_CLASS (ptyxis_tab_sidebar_parent_class)->dispose (object);
++}
++
++static void
++ptyxis_tab_sidebar_get_property (GObject    *object,
++                                 guint       prop_id,
++                                 GValue     *value,
++                                 GParamSpec *pspec)
++{
++  PtyxisTabSidebar *self = PTYXIS_TAB_SIDEBAR (object);
++
++  switch (prop_id)
++    {
++    case PROP_VIEW:
++      g_value_set_object (value, ptyxis_tab_sidebar_get_view (self));
++      break;
++
++    default:
++      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
++    }
++}
++
++static void
++ptyxis_tab_sidebar_set_property (GObject      *object,
++                                 guint         prop_id,
++                                 const GValue *value,
++                                 GParamSpec   *pspec)
++{
++  PtyxisTabSidebar *self = PTYXIS_TAB_SIDEBAR (object);
++
++  switch (prop_id)
++    {
++    case PROP_VIEW:
++      ptyxis_tab_sidebar_set_view (self, g_value_get_object (value));
++      break;
++
++    default:
++      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
++    }
++}
++
++static void
++ptyxis_tab_sidebar_class_init (PtyxisTabSidebarClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
++
++  object_class->dispose = ptyxis_tab_sidebar_dispose;
++  object_class->get_property = ptyxis_tab_sidebar_get_property;
++  object_class->set_property = ptyxis_tab_sidebar_set_property;
++
++  widget_class->measure = ptyxis_tab_sidebar_measure;
++  widget_class->size_allocate = ptyxis_tab_sidebar_size_allocate;
++
++  properties[PROP_VIEW] =
++    g_param_spec_object ("view", NULL, NULL,
++                         ADW_TYPE_TAB_VIEW,
++                         (G_PARAM_READWRITE |
++                          G_PARAM_EXPLICIT_NOTIFY |
++                          G_PARAM_STATIC_STRINGS));
++
++  g_object_class_install_properties (object_class, N_PROPS, properties);
++
++  gtk_widget_class_set_css_name (widget_class, "tabsidebar");
++  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
++}
++
++static void
++ptyxis_tab_sidebar_init (PtyxisTabSidebar *self)
++{
++  self->list_box = GTK_LIST_BOX (gtk_list_box_new ());
++  gtk_list_box_set_selection_mode (self->list_box, GTK_SELECTION_BROWSE);
++  gtk_list_box_set_activate_on_single_click (self->list_box, TRUE);
++  gtk_widget_add_css_class (GTK_WIDGET (self->list_box), "navigation-sidebar");
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->list_box),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Tabs"),
++                                  -1);
++  g_signal_connect_object (self->list_box,
++                           "row-activated",
++                           G_CALLBACK (ptyxis_tab_sidebar_row_activated_cb),
++                           self,
++                           G_CONNECT_SWAPPED);
++
++  self->scroller = GTK_SCROLLED_WINDOW (gtk_scrolled_window_new ());
++  gtk_scrolled_window_set_policy (self->scroller, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_scrolled_window_set_child (self->scroller, GTK_WIDGET (self->list_box));
++
++  /* Nothing in the list may take the keyboard focus away from the
++   * terminal. The context menu is parented to the sidebar itself so
++   * that it stays usable with the keyboard.
++   */
++  gtk_widget_set_can_focus (GTK_WIDGET (self->scroller), FALSE);
++
++  gtk_widget_set_parent (GTK_WIDGET (self->scroller), GTK_WIDGET (self));
++}
++
++GtkWidget *
++ptyxis_tab_sidebar_new (void)
++{
++  return g_object_new (PTYXIS_TYPE_TAB_SIDEBAR, NULL);
++}
++
++/**
++ * ptyxis_tab_sidebar_get_view:
++ * @self: a #PtyxisTabSidebar
++ *
++ * Returns: (transfer none) (nullable): the view whose pages are listed
++ */
++AdwTabView *
++ptyxis_tab_sidebar_get_view (PtyxisTabSidebar *self)
++{
++  g_return_val_if_fail (PTYXIS_IS_TAB_SIDEBAR (self), NULL);
++
++  return self->view;
++}
++
++void
++ptyxis_tab_sidebar_set_view (PtyxisTabSidebar *self,
++                             AdwTabView       *view)
++{
++  g_return_if_fail (PTYXIS_IS_TAB_SIDEBAR (self));
++  g_return_if_fail (view == NULL || ADW_IS_TAB_VIEW (view));
++
++  if (self->view == view)
++    return;
++
++  if (self->view != NULL)
++    {
++      if (self->menu != NULL)
++        gtk_popover_popdown (self->menu);
++
++      /* The old view must not be left believing that a menu is open */
++      if (self->reset_menu_source != 0)
++        {
++          g_clear_handle_id (&self->reset_menu_source, g_source_remove);
++          g_signal_emit_by_name (self->view, "setup-menu", NULL);
++        }
++
++      g_signal_handlers_disconnect_by_func (self->view,
++                                            G_CALLBACK (ptyxis_tab_sidebar_notify_selected_page_cb),
++                                            self);
++      g_signal_handlers_disconnect_by_func (self->pages,
++                                            G_CALLBACK (ptyxis_tab_sidebar_items_changed_cb),
++                                            self);
++
++      gtk_list_box_bind_model (self->list_box, NULL, NULL, NULL, NULL);
++
++      g_clear_object (&self->pages);
++      g_clear_object (&self->view);
++    }
++
++  if (view != NULL)
++    {
++      self->view = g_object_ref (view);
++      self->pages = adw_tab_view_get_pages (view);
++
++      gtk_list_box_bind_model (self->list_box,
++                               G_LIST_MODEL (self->pages),
++                               ptyxis_tab_sidebar_create_row,
++                               NULL, NULL);
++
++      /* Connected after the list box bound the model, so that the rows
++       * are up to date when our handler runs.
++       */
++      g_signal_connect_object (self->pages,
++                               "items-changed",
++                               G_CALLBACK (ptyxis_tab_sidebar_items_changed_cb),
++                               self,
++                               G_CONNECT_SWAPPED);
++      g_signal_connect_object (self->view,
++                               "notify::selected-page",
++                               G_CALLBACK (ptyxis_tab_sidebar_notify_selected_page_cb),
++                               self,
++                               G_CONNECT_SWAPPED);
++
++      ptyxis_tab_sidebar_sync_selection (self);
++    }
++
++  g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_VIEW]);
++}
+diff --git a/src/ptyxis-tab-sidebar.h b/src/ptyxis-tab-sidebar.h
+new file mode 100644
+index 0000000..2a775fe
+--- /dev/null
++++ b/src/ptyxis-tab-sidebar.h
+@@ -0,0 +1,37 @@
++/*
++ * ptyxis-tab-sidebar.h
++ *
++ * Copyright 2026 Ptyxis contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#pragma once
++
++#include <adwaita.h>
++
++G_BEGIN_DECLS
++
++#define PTYXIS_TYPE_TAB_SIDEBAR (ptyxis_tab_sidebar_get_type())
++
++G_DECLARE_FINAL_TYPE (PtyxisTabSidebar, ptyxis_tab_sidebar, PTYXIS, TAB_SIDEBAR, GtkWidget)
++
++GtkWidget  *ptyxis_tab_sidebar_new      (void);
++AdwTabView *ptyxis_tab_sidebar_get_view (PtyxisTabSidebar *self);
++void        ptyxis_tab_sidebar_set_view (PtyxisTabSidebar *self,
++                                         AdwTabView       *view);
++
++G_END_DECLS
+diff --git a/src/ptyxis-window-dressing.c b/src/ptyxis-window-dressing.c
+index 45ef457..e83c26a 100644
+--- a/src/ptyxis-window-dressing.c
++++ b/src/ptyxis-window-dressing.c
+@@ -142,6 +142,10 @@ ptyxis_window_dressing_update (PtyxisWindowDressing *self)
+       g_string_append_printf (string,
+                               "window.%s .window-contents revealer.raised.top-bar { background-color: %s; color: %s; }\n",
+                               self->css_class, titlebar_bg, titlebar_fg);
++      /* The vertical tab list is the sideways tab bar, dress it alike */
++      g_string_append_printf (string,
++                              "window.%s .window-contents tabsidebar { background-color: %s; color: %s; }\n",
++                              self->css_class, titlebar_bg, titlebar_fg);
+       g_string_append_printf (string,
+                               "window.%s .window-contents box.visual-bell headerbar { background-color: transparent; }\n"
+                               "window.%s .window-contents box.visual-bell { animation: visual-bell-%s-%s 0.3s ease-out; }\n"
+@@ -169,6 +173,9 @@ ptyxis_window_dressing_update (PtyxisWindowDressing *self)
+       g_string_append_printf (string,
+                               "window.%s:backdrop .window-contents revealer > windowhandle { color: mix(%s,%s,.025); background-color: mix(%s,%s,.99); }\n",
+                               self->css_class, fg, bg, fg, bg);
++      g_string_append_printf (string,
++                              "window.%s:backdrop .window-contents tabsidebar { color: mix(%s,%s,.025); background-color: mix(%s,%s,.99); }\n",
++                              self->css_class, fg, bg, fg, bg);
+ 
+       if (visual_process_leader)
+         {
+diff --git a/src/ptyxis-window.c b/src/ptyxis-window.c
+index ac565dd..7326fd9 100644
+--- a/src/ptyxis-window.c
++++ b/src/ptyxis-window.c
+@@ -37,6 +37,7 @@
+ #include "ptyxis-theme-selector.h"
+ #include "ptyxis-title-dialog.h"
+ #include "ptyxis-profile-dialog.h"
++#include "ptyxis-tab-sidebar.h"
+ #include "ptyxis-util.h"
+ #include "ptyxis-window.h"
+ #include "ptyxis-window-dressing.h"
+@@ -61,6 +62,8 @@ struct _PtyxisWindow
+   GMenu                 *primary_menu;
+   GtkMenuButton         *primary_menu_button;
+   AdwTabBar             *tab_bar;
++  PtyxisTabSidebar      *tab_sidebar;
++  GtkBox                *content_box;
+   GMenu                 *tab_menu;
+   AdwTabOverview        *tab_overview;
+   AdwTabView            *tab_view;
+@@ -372,11 +375,104 @@ ptyxis_window_create_window_cb (PtyxisWindow *self,
+   return other->tab_view;
+ }
+ 
++/* Show the tabs where the "tab-bar-position" setting wants them: in the
++ * horizontal tab bar or in the vertical sidebar, never in both.
++ */
++static void
++ptyxis_window_update_tab_bars (PtyxisWindow *self,
++                               gboolean      resize)
++{
++  PtyxisTabBarPosition position;
++  PtyxisSettings *settings;
++  GtkWidget *sidebar;
++  gboolean at_start;
++  gboolean has_tabs;
++  gboolean show_bar;
++  gboolean show_sidebar;
++
++  g_assert (PTYXIS_IS_WINDOW (self));
++
++  if (self->disposed || self->tab_view == NULL)
++    return;
++
++  settings = ptyxis_application_get_settings (PTYXIS_APPLICATION_DEFAULT);
++  position = ptyxis_settings_get_tab_bar_position (settings);
++  sidebar = GTK_WIDGET (self->tab_sidebar);
++
++  /* "left" and "right" are meant literally, also in right-to-left
++   * locales where a horizontal box puts its first child at the right.
++   */
++  at_start = position != PTYXIS_TAB_BAR_POSITION_RIGHT;
++  if (gtk_widget_get_direction (GTK_WIDGET (self->content_box)) == GTK_TEXT_DIR_RTL)
++    at_start = !at_start;
++
++  if (at_start)
++    {
++      if (gtk_widget_get_first_child (GTK_WIDGET (self->content_box)) != sidebar)
++        gtk_box_reorder_child_after (self->content_box, sidebar, NULL);
++    }
++  else
++    {
++      GtkWidget *last = gtk_widget_get_last_child (GTK_WIDGET (self->content_box));
++
++      if (last != sidebar)
++        gtk_box_reorder_child_after (self->content_box, sidebar, last);
++    }
++
++  /* The style sheet draws the separator towards the terminal */
++  if (position == PTYXIS_TAB_BAR_POSITION_RIGHT)
++    {
++      gtk_widget_remove_css_class (sidebar, "left");
++      gtk_widget_add_css_class (sidebar, "right");
++    }
++  else
++    {
++      gtk_widget_remove_css_class (sidebar, "right");
++      gtk_widget_add_css_class (sidebar, "left");
++    }
++
++  has_tabs = !self->single_terminal_mode &&
++             adw_tab_view_get_n_pages (self->tab_view) > 1;
++
++  /* A fullscreen terminal keeps the whole screen. There the tabs go back
++   * to the tab bar, which hides and reveals together with the header bar.
++   */
++  show_sidebar = has_tabs &&
++                 position != PTYXIS_TAB_BAR_POSITION_TOP &&
++                 !self->is_fullscreen;
++  show_bar = has_tabs && !show_sidebar;
++
++  if (show_bar == gtk_widget_get_visible (GTK_WIDGET (self->tab_bar)) &&
++      show_sidebar == gtk_widget_get_visible (sidebar))
++    return;
++
++  gtk_widget_set_visible (GTK_WIDGET (self->tab_bar), show_bar);
++  gtk_widget_set_visible (sidebar, show_sidebar);
++
++  /* Keep the size of the terminal grid, let the window grow or shrink */
++  if (resize)
++    gtk_window_set_default_size (GTK_WINDOW (self), -1, -1);
++
++  if (show_bar)
++    gtk_widget_add_css_class (GTK_WIDGET (self), "has-tab-bar");
++  else
++    gtk_widget_remove_css_class (GTK_WIDGET (self), "has-tab-bar");
++}
++
++static void
++ptyxis_window_notify_tab_bar_position_cb (PtyxisWindow   *self,
++                                          GParamSpec     *pspec,
++                                          PtyxisSettings *settings)
++{
++  g_assert (PTYXIS_IS_WINDOW (self));
++  g_assert (PTYXIS_IS_SETTINGS (settings));
++
++  ptyxis_window_update_tab_bars (self, TRUE);
++}
++
+ static void
+ update_visible_and_maybe_close (PtyxisWindow *self)
+ {
+-  gboolean visible;
+-  gboolean was_visible;
+   guint n_pages;
+ 
+   g_assert (PTYXIS_IS_WINDOW (self));
+@@ -394,19 +490,7 @@ update_visible_and_maybe_close (PtyxisWindow *self)
+       return;
+     }
+ 
+-  was_visible = gtk_widget_get_visible (GTK_WIDGET (self->tab_bar));
+-  visible = !self->single_terminal_mode && n_pages > 1;
+-
+-  if (visible != was_visible)
+-    {
+-      gtk_widget_set_visible (GTK_WIDGET (self->tab_bar), visible);
+-      gtk_window_set_default_size (GTK_WINDOW (self), -1, -1);
+-
+-      if (visible)
+-        gtk_widget_add_css_class (GTK_WIDGET (self), "has-tab-bar");
+-      else
+-        gtk_widget_remove_css_class (GTK_WIDGET (self), "has-tab-bar");
+-    }
++  ptyxis_window_update_tab_bars (self, TRUE);
+ }
+ 
+ static void
+@@ -1158,6 +1242,11 @@ ptyxis_window_toplevel_state_changed_cb (PtyxisWindow *self,
+ 
+   self->is_fullscreen = is_fullscreen;
+   self->is_maximized = is_maximized;
++
++  /* The sidebar gives way to the tab bar while fullscreen. The window
++   * manager decides about the size here, so do not ask for a resize.
++   */
++  ptyxis_window_update_tab_bars (self, FALSE);
+ }
+ 
+ static void
+@@ -1666,6 +1755,13 @@ ptyxis_window_constructed (GObject *object)
+                            G_CONNECT_SWAPPED);
+   notify_decoration_layout_cb (self, NULL, gtk_settings);
+ 
++  g_signal_connect_object (ptyxis_application_get_settings (PTYXIS_APPLICATION_DEFAULT),
++                           "notify::" PTYXIS_SETTING_KEY_TAB_BAR_POSITION,
++                           G_CALLBACK (ptyxis_window_notify_tab_bar_position_cb),
++                           self,
++                           G_CONNECT_SWAPPED);
++  ptyxis_window_update_tab_bars (self, FALSE);
++
+   g_signal_connect (self,
+                     "notify::is-active",
+                     G_CALLBACK (ptyxis_window_notify_is_active_cb),
+@@ -2050,6 +2146,7 @@ ptyxis_window_class_init (PtyxisWindowClass *klass)
+ 
+   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/Ptyxis/ptyxis-window.ui");
+ 
++  gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, content_box);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, find_bar);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, find_bar_revealer);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, fullscreen_box);
+@@ -2070,6 +2167,7 @@ ptyxis_window_class_init (PtyxisWindowClass *klass)
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_bar);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_menu);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_overview);
++  gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_sidebar);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_overview_button);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, tab_view);
+   gtk_widget_class_bind_template_child (widget_class, PtyxisWindow, visual_bell);
+@@ -2127,6 +2225,7 @@ ptyxis_window_class_init (PtyxisWindowClass *klass)
+   g_type_ensure (PTYXIS_TYPE_GATED_LIST_MODEL);
+   g_type_ensure (PTYXIS_TYPE_MENU_ROW);
+   g_type_ensure (PTYXIS_TYPE_SHRINKER);
++  g_type_ensure (PTYXIS_TYPE_TAB_SIDEBAR);
+ }
+ 
+ static void
+@@ -2393,6 +2492,7 @@ ptyxis_window_new_for_command (PtyxisProfile      *profile,
+       gtk_widget_action_set_enabled (GTK_WIDGET (self), "my-computer", FALSE);
+ 
+       gtk_widget_set_visible (GTK_WIDGET (self->tab_bar), FALSE);
++      gtk_widget_set_visible (GTK_WIDGET (self->tab_sidebar), FALSE);
+       gtk_widget_set_visible (self->new_tab_box, FALSE);
+       gtk_widget_set_visible (self->tab_overview_button, FALSE);
+     }
+diff --git a/src/ptyxis-window.ui b/src/ptyxis-window.ui
+index 71b575d..a413e7d 100644
+--- a/src/ptyxis-window.ui
++++ b/src/ptyxis-window.ui
+@@ -676,32 +676,45 @@
+               </object>
+             </child>
+             <property name="content">
+-              <object class="GtkBox">
+-                <property name="orientation">vertical</property>
++              <object class="GtkBox" id="content_box">
+                 <property name="vexpand">true</property>
+                 <child>
+-                  <object class="AdwToastOverlay" id="toasts">
++                  <!-- Vertical alternative to tab_bar, see the tab-bar-position setting -->
++                  <object class="PtyxisTabSidebar" id="tab_sidebar">
++                    <property name="visible">false</property>
++                    <property name="view">tab_view</property>
++                  </object>
++                </child>
++                <child>
++                  <object class="GtkBox">
++                    <property name="orientation">vertical</property>
++                    <property name="hexpand">true</property>
+                     <property name="vexpand">true</property>
+                     <child>
+-                      <object class="AdwTabView" id="tab_view">
+-                        <signal name="notify::selected-page" handler="ptyxis_window_notify_selected_page_cb" swapped="1" after="1"/>
+-                        <signal name="page-attached" handler="ptyxis_window_page_attached_cb" swapped="1"/>
+-                        <signal name="page-detached" handler="ptyxis_window_page_detached_cb" swapped="1"/>
+-                        <signal name="create-window" handler="ptyxis_window_create_window_cb" swapped="1"/>
+-                        <signal name="close-page" handler="ptyxis_window_close_page_cb" swapped="1"/>
+-                        <signal name="setup-menu" handler="ptyxis_window_setup_menu_cb" swapped="1"/>
+-                        <property name="menu-model">tab_menu</property>
++                      <object class="AdwToastOverlay" id="toasts">
++                        <property name="vexpand">true</property>
++                        <child>
++                          <object class="AdwTabView" id="tab_view">
++                            <signal name="notify::selected-page" handler="ptyxis_window_notify_selected_page_cb" swapped="1" after="1"/>
++                            <signal name="page-attached" handler="ptyxis_window_page_attached_cb" swapped="1"/>
++                            <signal name="page-detached" handler="ptyxis_window_page_detached_cb" swapped="1"/>
++                            <signal name="create-window" handler="ptyxis_window_create_window_cb" swapped="1"/>
++                            <signal name="close-page" handler="ptyxis_window_close_page_cb" swapped="1"/>
++                            <signal name="setup-menu" handler="ptyxis_window_setup_menu_cb" swapped="1"/>
++                            <property name="menu-model">tab_menu</property>
++                          </object>
++                        </child>
+                       </object>
+                     </child>
+-                  </object>
+-                </child>
+-                <child>
+-                  <object class="GtkRevealer" id="find_bar_revealer">
+-                    <property name="reveal-child">false</property>
+-                    <!-- Disable for now because VteTerminal won't gracefully resize -->
+-                    <property name="transition-duration">0</property>
+                     <child>
+-                      <object class="PtyxisFindBar" id="find_bar">
++                      <object class="GtkRevealer" id="find_bar_revealer">
++                        <property name="reveal-child">false</property>
++                        <!-- Disable for now because VteTerminal won't gracefully resize -->
++                        <property name="transition-duration">0</property>
++                        <child>
++                          <object class="PtyxisFindBar" id="find_bar">
++                          </object>
++                        </child>
+                       </object>
+                     </child>
+                   </object>
+diff --git a/src/style.css b/src/style.css
+index d65f0d7..7e8a4ee 100644
+--- a/src/style.css
++++ b/src/style.css
+@@ -175,3 +175,38 @@ window.has-tab-bar .visual-bell-area {
+   padding-top: 3px;
+   padding-bottom: 3px;
+ }
++
++/* Vertical list of tabs, used when tab-bar-position is left or right.
++ * Override min-width to make the list wider or narrower.
++ */
++tabsidebar {
++  min-width: 220px;
++}
++tabsidebar.left {
++  border-right: 1px solid alpha(currentColor, .15);
++}
++tabsidebar.right {
++  border-left: 1px solid alpha(currentColor, .15);
++}
++tabsidebar list.navigation-sidebar > row {
++  min-height: 34px;
++  padding: 0 4px 0 9px;
++}
++tabsidebar row .close-button {
++  min-width: 24px;
++  min-height: 24px;
++  padding: 0;
++}
++tabsidebar row:not(:hover):not(:selected) .close-button {
++  opacity: 0;
++}
++tabsidebar row .tab-pin {
++  opacity: .55;
++  margin: 0 5px;
++}
++tabsidebar row.needs-attention {
++  box-shadow: inset 3px 0 var(--accent-bg-color);
++}
++tabsidebar row.needs-attention .tab-title {
++  font-weight: bold;
++}
+-- 
+2.43.0
+
